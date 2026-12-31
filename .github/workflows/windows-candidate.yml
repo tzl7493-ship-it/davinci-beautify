@@ -58,9 +58,10 @@ jobs:
           }
           "DBUILD=$build" >> $env:GITHUB_ENV
       - name: Build OFX
-        shell: powershell
+        shell: pwsh
         run: |
-          & "$env:DBUILD\01_src\build.ps1" -Clean -NoInstall
+          & powershell.exe -NoProfile -File "$env:DBUILD\01_src\build.ps1" -Clean -NoInstall
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path "$env:DBUILD\01_src\out\DaVinciBeauty.ofx")) { throw 'Missing rebuilt OFX' }
           New-Item -ItemType Directory -Force '01_ofx插件源码/out' | Out-Null
           Copy-Item "$env:DBUILD\01_src\out\*" '01_ofx插件源码/out' -Force
