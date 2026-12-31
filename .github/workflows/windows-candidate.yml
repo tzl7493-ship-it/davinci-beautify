@@ -71,7 +71,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python '03_测试夹具/test_window_qualifier.py' --unit
       - name: Window + Qualifier OFX integration test
-        run: python '03_测试夹具/test_window_qualifier.py'
+        run: |
+          $env:BEAUTY_OFX_LOG = "$env:DBUILD/ofx-test.log"
+          $env:BEAUTY_OFX_LOG_ALL = '1'
+          $env:BEAUTY_FACE_MODEL = "$env:DBUILD/02_engine/yunet.onnx"
+          python '03_测试夹具/test_window_qualifier.py' --dll "$env:DBUILD/01_src/out/DaVinciBeauty.ofx"
+          $testExit = $LASTEXITCODE
+          if (Test-Path $env:BEAUTY_OFX_LOG) { Get-Content $env:BEAUTY_OFX_LOG -Tail 150 }
+          if ($testExit -ne 0) { exit $testExit }
       - name: Install NSIS and package
         shell: pwsh
         run: |
