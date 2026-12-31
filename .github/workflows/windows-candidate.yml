@@ -1,0 +1,92 @@
+name: Build DaVinci Beauty Windows candidate
+on:
+  push:
+    branches: ['beauty-fix-1.3.7']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Apply verified candidate source overlay
+        shell: pwsh
+        run: |
+          if ((Get-FileHash 'candidate-source-overlay.zip' -Algorithm SHA256).Hash -ne 'dacdfc0124b3700acac057df514fc0946760f224288f672e111e2971066f9331') { throw 'Candidate overlay hash mismatch' }
+          python -m zipfile -e candidate-source-overlay.zip .
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate overlay extraction failed' }
+      - name: Recover pinned runtime and model, prepare ASCII build tree
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $old = Join-Path $env:RUNNER_TEMP 'upstream.exe'
+          Invoke-WebRequest 'https://raw.githubusercontent.com/jiankelin2017/davinci-beauty/36d65d4ebd024d4a5da83bc9dc87a78615c83f86/dist/DaVinciBeauty_Setup_v1.3.6.0.exe' -OutFile $old
+          if ((Get-FileHash $old -Algorithm SHA256).Hash -ne '3fa593fbc04e0bf85e7e2d4ff053df66db389a43d0b28d4f05ab30cf71522d29') { throw 'Upstream installer hash mismatch' }
+          $extract = Join-Path $env:RUNNER_TEMP 'upstream'
+          & 'C:\Program Files\7-Zip\7z.exe' x $old "-o$extract" -y
+          if ($LASTEXITCODE -ne 0) { throw 'Extract original installer failed' }
+          $build = Join-Path $env:RUNNER_TEMP 'davinci_candidate'
+          $src = Join-Path $build '01_src'
+          $engine = Join-Path $build '02_engine'
+          New-Item -ItemType Directory -Force $src,$engine | Out-Null
+          Copy-Item '01_ofx插件源码/*' $src -Recurse -Force
+          foreach ($item in @(
+            @{ name='onnxruntime.dll'; sha='4cb41e89b8bf30578e1dd95e9c40292d61974a4bfcd666409302c4f0c5aa8ce0' },
+            @{ name='yunet.onnx'; sha='8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4' }
+          )) {
+            $asset = Get-ChildItem $extract -Recurse -File -Filter $item.name | Where-Object { (Get-FileHash $_.FullName -Algorithm SHA256).Hash -eq $item.sha } | Select-Object -First 1
+            if (!$asset) { throw "Missing pinned asset $($item.name)" }
+            Copy-Item $asset.FullName $engine
+          }
+          $ortZip = Join-Path $env:RUNNER_TEMP 'ort-1.20.1.zip'
+          Invoke-WebRequest 'https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-win-x64-1.20.1.zip' -OutFile $ortZip
+          $ort = Join-Path $env:RUNNER_TEMP 'ort-sdk'
+          Expand-Archive $ortZip $ort -Force
+          $ortRoot = Join-Path $ort 'onnxruntime-win-x64-1.20.1'
+          New-Item -ItemType Directory -Force (Join-Path $engine 'onnxruntime') | Out-Null
+          Copy-Item (Join-Path $ortRoot 'include') (Join-Path $engine 'onnxruntime/include') -Recurse
+          Copy-Item "$engine/onnxruntime.dll","$engine/yunet.onnx" '02_引擎资产' -Force
+          if (Test-Path "$ortRoot/ThirdPartyNotices.txt") {
+            Copy-Item "$ortRoot/ThirdPartyNotices.txt" 'ORT-ThirdPartyNotices.txt'
+          }
+          "DBUILD=$build" >> $env:GITHUB_ENV
+      - name: Build OFX
+        shell: powershell
+        run: |
+          & "$env:DBUILD\01_src\build.ps1" -Clean -NoInstall
+          if (!(Test-Path "$env:DBUILD\01_src\out\DaVinciBeauty.ofx")) { throw 'Missing rebuilt OFX' }
+          New-Item -ItemType Directory -Force '01_ofx插件源码/out' | Out-Null
+          Copy-Item "$env:DBUILD\01_src\out\*" '01_ofx插件源码/out' -Force
+      - name: Installer process and simulated matte unit tests
+        run: |
+          python '03_测试夹具/test_installer_detection.py'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python '03_测试夹具/test_window_qualifier.py' --unit
+      - name: Window + Qualifier OFX integration test
+        run: python '03_测试夹具/test_window_qualifier.py'
+      - name: Install NSIS and package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!(Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed' }
+          }
+          New-Item -ItemType Directory -Force candidate | Out-Null
+          python '05_安装包/build_nsis.py' --out "$pwd/candidate/DaVinciBeauty_Setup_v1.3.7.0.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS build failed' }
+          if (Test-Path 'ORT-ThirdPartyNotices.txt') { Copy-Item 'ORT-ThirdPartyNotices.txt' candidate }
+          Copy-Item LICENSE,COPYRIGHT,THIRD-PARTY-NOTICES.md,CANDIDATE_1.3.7.0.md,candidate-source-overlay.zip candidate
+          Get-FileHash 'candidate/DaVinciBeauty_Setup_v1.3.7.0.exe' -Algorithm SHA256 | Format-List | Out-File 'candidate/SHA256.txt'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DaVinciBeauty-candidate-1.3.7.0
+          path: candidate/
+          if-no-files-found: error
